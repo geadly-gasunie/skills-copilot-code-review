@@ -106,7 +106,7 @@ document.addEventListener("DOMContentLoaded", () => {
         currentUser = JSON.parse(savedUser);
         updateAuthUI();
         // Verify the stored user with the server
-        validateUserSession(currentUser.username);
+        validateUserSession(currentUser.access_token);
       } catch (error) {
         console.error("Error parsing saved user", error);
         logout(); // Clear invalid data
@@ -118,11 +118,16 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // Validate user session with the server
-  async function validateUserSession(username) {
+  async function validateUserSession(accessToken) {
+    if (!accessToken) {
+      logout();
+      return;
+    }
+
     try {
-      const response = await fetch(
-        `/auth/check-session?username=${encodeURIComponent(username)}`
-      );
+      const response = await fetch("/auth/check-session", {
+        headers: { Authorization: "Bearer " + accessToken },
+      });
 
       if (!response.ok) {
         // Session invalid, log out
@@ -132,8 +137,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
       // Session is valid, update user data
       const userData = await response.json();
-      currentUser = userData;
-      localStorage.setItem("currentUser", JSON.stringify(userData));
+      currentUser = { ...userData, access_token: accessToken };
+      localStorage.setItem("currentUser", JSON.stringify(currentUser));
       updateAuthUI();
     } catch (error) {
       console.error("Error validating session:", error);
@@ -208,6 +213,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Logout function
   function logout() {
+    if (currentUser?.access_token) {
+      fetch("/auth/logout", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + currentUser.access_token },
+      }).catch((error) => console.error("Error ending session:", error));
+    }
+
     currentUser = null;
     localStorage.removeItem("currentUser");
     updateAuthUI();
@@ -1053,10 +1065,11 @@ document.addEventListener("DOMContentLoaded", () => {
       async () => {
         try {
           const response = await fetch(
-            `/announcements/${encodeURIComponent(
-              announcement.id
-            )}?teacher_username=${encodeURIComponent(currentUser.username)}`,
-            { method: "DELETE" }
+            `/announcements/${encodeURIComponent(announcement.id)}`,
+            {
+              method: "DELETE",
+              headers: { Authorization: "Bearer " + currentUser.access_token },
+            }
           );
           const result = await response.json();
 
@@ -1110,12 +1123,15 @@ document.addEventListener("DOMContentLoaded", () => {
     const isEditing = editingAnnouncementId !== null;
     const url = `/announcements${
       isEditing ? `/${encodeURIComponent(editingAnnouncementId)}` : ""
-    }?teacher_username=${encodeURIComponent(currentUser.username)}`;
+    }`;
 
     try {
       const response = await fetch(url, {
         method: isEditing ? "PUT" : "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + currentUser.access_token,
+        },
         body: JSON.stringify({
           message: announcementText.value,
           start_date: startDate,
