@@ -54,8 +54,8 @@ def init_database():
             teachers_collection.insert_one(
                 {"_id": teacher["username"], **teacher})
 
-    # Initialize announcements if empty
-    if announcements_collection.count_documents({}) == 0:
+    # Initialize announcements only if the collection has never been created
+    if "announcements" not in db.list_collection_names():
         today = date.today()
         last_day_of_month = date(
             today.year, today.month, calendar.monthrange(today.year, today.month)[1])
