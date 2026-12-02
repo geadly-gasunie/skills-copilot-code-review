@@ -1110,6 +1110,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   announcementsButton.addEventListener("click", openAnnouncementsModal);
   closeAnnouncementsModal.addEventListener("click", closeAnnouncementsModalHandler);
+  closeAnnouncementsModal.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      closeAnnouncementsModalHandler();
+    }
+  });
   newAnnouncementButton.addEventListener("click", () => showAnnouncementForm());
   cancelAnnouncementButton.addEventListener("click", hideAnnouncementForm);
   announcementText.addEventListener("input", updateCharCount);
