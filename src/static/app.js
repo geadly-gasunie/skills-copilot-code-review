@@ -894,6 +894,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const newAnnouncementButton = document.getElementById("new-announcement-button");
   const announcementForm = document.getElementById("announcement-form");
   const announcementFormTitle = document.getElementById("announcement-form-title");
+  const saveAnnouncementButton = document.getElementById("save-announcement-button");
   const announcementText = document.getElementById("announcement-text");
   const announcementCharCount = document.getElementById("announcement-char-count");
   const announcementStart = document.getElementById("announcement-start");
@@ -902,6 +903,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   let announcements = [];
   let editingAnnouncementId = null;
+  let announcementSubmissionInProgress = false;
   let announcementsModalOpener = null;
 
   // Format an ISO date (YYYY-MM-DD) without timezone shifting
@@ -1166,6 +1168,10 @@ document.addEventListener("DOMContentLoaded", () => {
   announcementForm.addEventListener("submit", async (event) => {
     event.preventDefault();
 
+    if (announcementSubmissionInProgress) {
+      return;
+    }
+
     if (!currentUser) {
       showAnnouncementMessage("You must be logged in as a teacher to manage announcements.", "error");
       return;
@@ -1182,6 +1188,9 @@ document.addEventListener("DOMContentLoaded", () => {
     const url = `/announcements${
       isEditing ? `/${encodeURIComponent(editingAnnouncementId)}` : ""
     }`;
+
+    announcementSubmissionInProgress = true;
+    saveAnnouncementButton.disabled = true;
 
     try {
       const response = await fetch(url, {
@@ -1211,6 +1220,9 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (error) {
       console.error("Error saving announcement:", error);
       showAnnouncementMessage("Failed to save announcement. Please try again.", "error");
+    } finally {
+      announcementSubmissionInProgress = false;
+      saveAnnouncementButton.disabled = false;
     }
   });
 
