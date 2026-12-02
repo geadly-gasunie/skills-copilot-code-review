@@ -692,6 +692,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Create and show confirmation dialog
   function showConfirmationDialog(message, confirmCallback) {
+    const returnFocus = document.activeElement;
+
     // Create the confirmation dialog if it doesn't exist
     let confirmDialog = document.getElementById("confirm-dialog");
     if (!confirmDialog) {
@@ -699,8 +701,8 @@ document.addEventListener("DOMContentLoaded", () => {
       confirmDialog.id = "confirm-dialog";
       confirmDialog.className = "modal hidden";
       confirmDialog.innerHTML = `
-        <div class="modal-content">
-          <h3>Confirm Action</h3>
+        <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+          <h3 id="confirm-title">Confirm Action</h3>
           <p id="confirm-message"></p>
           <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
             <button id="cancel-button" class="cancel-btn">Cancel</button>
@@ -742,30 +744,32 @@ document.addEventListener("DOMContentLoaded", () => {
     confirmButton.parentNode.replaceChild(newConfirmButton, confirmButton);
 
     // Add new event listeners
-    newCancelButton.addEventListener("click", () => {
+    function closeConfirmationDialog() {
       confirmDialog.classList.remove("show");
       setTimeout(() => {
         confirmDialog.classList.add("hidden");
+        if (returnFocus.isConnected) {
+          returnFocus.focus();
+        } else if (!announcementsModal.classList.contains("hidden")) {
+          closeAnnouncementsModal.focus();
+        }
       }, 300);
-    });
+    }
+
+    newCancelButton.addEventListener("click", closeConfirmationDialog);
 
     newConfirmButton.addEventListener("click", () => {
       confirmCallback();
-      confirmDialog.classList.remove("show");
-      setTimeout(() => {
-        confirmDialog.classList.add("hidden");
-      }, 300);
+      closeConfirmationDialog();
     });
 
     // Close when clicking outside
-    confirmDialog.addEventListener("click", (event) => {
+    confirmDialog.onclick = (event) => {
       if (event.target === confirmDialog) {
-        confirmDialog.classList.remove("show");
-        setTimeout(() => {
-          confirmDialog.classList.add("hidden");
-        }, 300);
+        closeConfirmationDialog();
       }
-    });
+    };
+    newCancelButton.focus();
   }
 
   // Handle unregistration with confirmation
@@ -898,6 +902,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   let announcements = [];
   let editingAnnouncementId = null;
+  let announcementsModalOpener = null;
 
   // Format an ISO date (YYYY-MM-DD) without timezone shifting
   function formatDate(isoDate) {
@@ -1023,16 +1028,32 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function openAnnouncementsModal() {
+    announcementsModalOpener = document.activeElement;
     hideAnnouncementMessage();
     hideAnnouncementForm();
     announcementsModal.classList.remove("hidden");
     setTimeout(() => announcementsModal.classList.add("show"), 10);
+    closeAnnouncementsModal.focus();
     loadAnnouncements();
   }
 
   function closeAnnouncementsModalHandler() {
     announcementsModal.classList.remove("show");
-    setTimeout(() => announcementsModal.classList.add("hidden"), 300);
+    setTimeout(() => {
+      announcementsModal.classList.add("hidden");
+      if (announcementsModalOpener?.isConnected) {
+        announcementsModalOpener.focus();
+      }
+      announcementsModalOpener = null;
+    }, 300);
+  }
+
+  function getFocusableElements(dialog) {
+    return Array.from(
+      dialog.querySelectorAll(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      )
+    ).filter((element) => !element.closest(".hidden"));
   }
 
   function updateCharCount() {
@@ -1093,15 +1114,46 @@ document.addEventListener("DOMContentLoaded", () => {
   cancelAnnouncementButton.addEventListener("click", hideAnnouncementForm);
   announcementText.addEventListener("input", updateCharCount);
 
-  // Close the dialog when clicking outside it or pressing Escape
+  // Keep keyboard focus within the active dialog
   window.addEventListener("click", (event) => {
     if (event.target === announcementsModal) {
       closeAnnouncementsModalHandler();
     }
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !announcementsModal.classList.contains("hidden")) {
-      closeAnnouncementsModalHandler();
+    if (announcementsModal.classList.contains("hidden")) {
+      return;
+    }
+
+    const confirmDialog = document.getElementById("confirm-dialog");
+    const confirmationIsOpen = confirmDialog && !confirmDialog.classList.contains("hidden");
+    if (event.key === "Escape") {
+      if (confirmationIsOpen) {
+        confirmDialog.querySelector("#cancel-button").click();
+      } else {
+        closeAnnouncementsModalHandler();
+      }
+      return;
+    }
+
+    if (event.key !== "Tab") {
+      return;
+    }
+
+    const activeDialog = confirmationIsOpen
+      ? confirmDialog.querySelector('[role="dialog"]')
+      : announcementsModal.querySelector('[role="dialog"]');
+    const focusableElements = getFocusableElements(activeDialog);
+    const firstElement = focusableElements[0];
+    const lastElement = focusableElements[focusableElements.length - 1];
+
+    const focusIsOutsideDialog = !activeDialog.contains(document.activeElement);
+    if (event.shiftKey && (document.activeElement === firstElement || focusIsOutsideDialog)) {
+      event.preventDefault();
+      lastElement.focus();
+    } else if (!event.shiftKey && (document.activeElement === lastElement || focusIsOutsideDialog)) {
+      event.preventDefault();
+      firstElement.focus();
     }
   });
 
