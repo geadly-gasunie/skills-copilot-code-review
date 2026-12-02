@@ -106,7 +106,7 @@ document.addEventListener("DOMContentLoaded", () => {
         currentUser = JSON.parse(savedUser);
         updateAuthUI();
         // Verify the stored user with the server
-        validateUserSession(currentUser.username);
+        validateUserSession(currentUser.access_token);
       } catch (error) {
         console.error("Error parsing saved user", error);
         logout(); // Clear invalid data
@@ -118,11 +118,16 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // Validate user session with the server
-  async function validateUserSession(username) {
+  async function validateUserSession(accessToken) {
+    if (!accessToken) {
+      logout();
+      return;
+    }
+
     try {
-      const response = await fetch(
-        `/auth/check-session?username=${encodeURIComponent(username)}`
-      );
+      const response = await fetch("/auth/check-session", {
+        headers: { Authorization: "Bearer " + accessToken },
+      });
 
       if (!response.ok) {
         // Session invalid, log out
@@ -132,8 +137,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
       // Session is valid, update user data
       const userData = await response.json();
-      currentUser = userData;
-      localStorage.setItem("currentUser", JSON.stringify(userData));
+      currentUser = { ...userData, access_token: accessToken };
+      localStorage.setItem("currentUser", JSON.stringify(currentUser));
       updateAuthUI();
     } catch (error) {
       console.error("Error validating session:", error);
@@ -150,8 +155,12 @@ document.addEventListener("DOMContentLoaded", () => {
       loginButton.classList.remove("hidden");
       userInfo.classList.add("hidden");
       displayName.textContent = "";
+      if (!announcementsModal.classList.contains("hidden")) {
+        closeAnnouncementsModalHandler();
+      }
     }
 
+    headerActions.classList.toggle("hidden", !currentUser);
     updateAuthBodyClass();
     // Refresh the activities to update the UI
     fetchActivities();
@@ -204,6 +213,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Logout function
   function logout() {
+    if (currentUser?.access_token) {
+      fetch("/auth/logout", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + currentUser.access_token },
+      }).catch((error) => console.error("Error ending session:", error));
+    }
+
     currentUser = null;
     localStorage.removeItem("currentUser");
     updateAuthUI();
@@ -676,6 +692,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Create and show confirmation dialog
   function showConfirmationDialog(message, confirmCallback) {
+    const returnFocus = document.activeElement;
+
     // Create the confirmation dialog if it doesn't exist
     let confirmDialog = document.getElementById("confirm-dialog");
     if (!confirmDialog) {
@@ -683,8 +701,8 @@ document.addEventListener("DOMContentLoaded", () => {
       confirmDialog.id = "confirm-dialog";
       confirmDialog.className = "modal hidden";
       confirmDialog.innerHTML = `
-        <div class="modal-content">
-          <h3>Confirm Action</h3>
+        <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+          <h3 id="confirm-title">Confirm Action</h3>
           <p id="confirm-message"></p>
           <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
             <button id="cancel-button" class="cancel-btn">Cancel</button>
@@ -726,30 +744,32 @@ document.addEventListener("DOMContentLoaded", () => {
     confirmButton.parentNode.replaceChild(newConfirmButton, confirmButton);
 
     // Add new event listeners
-    newCancelButton.addEventListener("click", () => {
+    function closeConfirmationDialog() {
       confirmDialog.classList.remove("show");
       setTimeout(() => {
         confirmDialog.classList.add("hidden");
+        if (returnFocus.isConnected) {
+          returnFocus.focus();
+        } else if (!announcementsModal.classList.contains("hidden")) {
+          closeAnnouncementsModal.focus();
+        }
       }, 300);
-    });
+    }
+
+    newCancelButton.addEventListener("click", closeConfirmationDialog);
 
     newConfirmButton.addEventListener("click", () => {
       confirmCallback();
-      confirmDialog.classList.remove("show");
-      setTimeout(() => {
-        confirmDialog.classList.add("hidden");
-      }, 300);
+      closeConfirmationDialog();
     });
 
     // Close when clicking outside
-    confirmDialog.addEventListener("click", (event) => {
+    confirmDialog.onclick = (event) => {
       if (event.target === confirmDialog) {
-        confirmDialog.classList.remove("show");
-        setTimeout(() => {
-          confirmDialog.classList.add("hidden");
-        }, 300);
+        closeConfirmationDialog();
       }
-    });
+    };
+    newCancelButton.focus();
   }
 
   // Handle unregistration with confirmation
@@ -861,8 +881,354 @@ document.addEventListener("DOMContentLoaded", () => {
     setTimeRangeFilter,
   };
 
+  // ---------- Announcements ----------
+  const announcementBanner = document.getElementById("announcement-banner");
+  const headerActions = document.getElementById("header-actions");
+  const announcementsButton = document.getElementById("announcements-button");
+  const announcementsModal = document.getElementById("announcements-modal");
+  const closeAnnouncementsModal = document.querySelector(
+    ".close-announcements-modal"
+  );
+  const announcementList = document.getElementById("announcement-list");
+  const announcementMessage = document.getElementById("announcement-message");
+  const newAnnouncementButton = document.getElementById("new-announcement-button");
+  const announcementForm = document.getElementById("announcement-form");
+  const announcementFormTitle = document.getElementById("announcement-form-title");
+  const saveAnnouncementButton = document.getElementById("save-announcement-button");
+  const announcementText = document.getElementById("announcement-text");
+  const announcementCharCount = document.getElementById("announcement-char-count");
+  const announcementStart = document.getElementById("announcement-start");
+  const announcementExpiration = document.getElementById("announcement-expiration");
+  const cancelAnnouncementButton = document.getElementById("cancel-announcement-button");
+
+  let announcements = [];
+  let editingAnnouncementId = null;
+  let announcementSubmissionInProgress = false;
+  let announcementsModalOpener = null;
+
+  // Format an ISO date (YYYY-MM-DD) without timezone shifting
+  function formatDate(isoDate) {
+    return new Date(`${isoDate}T00:00:00`).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+  }
+
+  // Extract a readable message from an API error (FastAPI validation errors are arrays)
+  function getErrorText(result, fallback) {
+    if (Array.isArray(result.detail)) {
+      return result.detail.map((error) => error.msg).join(" ");
+    }
+    return result.detail || fallback;
+  }
+
+  // Load active announcements into the banner shown on every page
+  async function loadBanner() {
+    try {
+      const response = await fetch("/announcements?active_only=true");
+      if (!response.ok) {
+        throw new Error(`Request failed with status ${response.status}`);
+      }
+      const activeAnnouncements = await response.json();
+
+      announcementBanner.innerHTML = "";
+      activeAnnouncements.forEach((announcement) => {
+        const item = document.createElement("p");
+        item.textContent = `📢 ${announcement.message}`;
+        announcementBanner.appendChild(item);
+      });
+      announcementBanner.classList.toggle("hidden", activeAnnouncements.length === 0);
+    } catch (error) {
+      console.error("Error loading announcements:", error);
+      announcementBanner.classList.add("hidden");
+    }
+  }
+
+  // Show message inside the announcements dialog
+  function showAnnouncementMessage(text, type) {
+    announcementMessage.textContent = text;
+    announcementMessage.className = `message ${type}`;
+    announcementMessage.classList.remove("hidden");
+  }
+
+  function hideAnnouncementMessage() {
+    announcementMessage.classList.add("hidden");
+  }
+
+  // Fetch all announcements (including expired/scheduled) for the manage dialog
+  async function loadAnnouncements() {
+    try {
+      const response = await fetch("/announcements");
+      if (!response.ok) {
+        throw new Error(`Request failed with status ${response.status}`);
+      }
+      announcements = await response.json();
+      renderAnnouncementList();
+    } catch (error) {
+      console.error("Error loading announcements:", error);
+      showAnnouncementMessage("Could not load announcements. Please try again.", "error");
+    }
+  }
+
+  function renderAnnouncementList() {
+    announcementList.innerHTML = "";
+
+    if (announcements.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "no-results";
+      empty.textContent = "No announcements yet. Create one to show it on the home page.";
+      announcementList.appendChild(empty);
+      return;
+    }
+
+    announcements.forEach((announcement) => {
+      const card = document.createElement("article");
+      card.className = `announcement-card status-${announcement.status}`;
+
+      const header = document.createElement("div");
+      header.className = "announcement-card-header";
+
+      const badge = document.createElement("span");
+      badge.className = `status-badge status-${announcement.status}`;
+      badge.textContent = announcement.status;
+
+      const actions = document.createElement("div");
+      actions.className = "announcement-card-actions";
+
+      const editButton = document.createElement("button");
+      editButton.type = "button";
+      editButton.className = "secondary-btn";
+      editButton.textContent = "Edit";
+      editButton.setAttribute("aria-label", "Edit announcement");
+      editButton.addEventListener("click", () => showAnnouncementForm(announcement));
+
+      const deleteButton = document.createElement("button");
+      deleteButton.type = "button";
+      deleteButton.className = "danger-btn";
+      deleteButton.textContent = "Delete";
+      deleteButton.setAttribute("aria-label", "Delete announcement");
+      deleteButton.addEventListener("click", () => confirmDeleteAnnouncement(announcement));
+
+      actions.append(editButton, deleteButton);
+      header.append(badge, actions);
+
+      const text = document.createElement("p");
+      text.className = "announcement-card-message";
+      text.textContent = announcement.message;
+
+      const schedule = document.createElement("p");
+      schedule.className = "announcement-card-dates";
+      const startText = announcement.start_date
+        ? `From ${formatDate(announcement.start_date)} `
+        : "";
+      schedule.textContent = `${startText}Until ${formatDate(announcement.expiration_date)}`;
+
+      card.append(header, text, schedule);
+      announcementList.appendChild(card);
+    });
+  }
+
+  function openAnnouncementsModal() {
+    announcementsModalOpener = document.activeElement;
+    hideAnnouncementMessage();
+    hideAnnouncementForm();
+    announcementsModal.classList.remove("hidden");
+    setTimeout(() => announcementsModal.classList.add("show"), 10);
+    closeAnnouncementsModal.focus();
+    loadAnnouncements();
+  }
+
+  function closeAnnouncementsModalHandler() {
+    announcementsModal.classList.remove("show");
+    setTimeout(() => {
+      announcementsModal.classList.add("hidden");
+      if (announcementsModalOpener?.isConnected) {
+        announcementsModalOpener.focus();
+      }
+      announcementsModalOpener = null;
+    }, 300);
+  }
+
+  function getFocusableElements(dialog) {
+    return Array.from(
+      dialog.querySelectorAll(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      )
+    ).filter((element) => !element.closest(".hidden"));
+  }
+
+  function updateCharCount() {
+    announcementCharCount.textContent = `${announcementText.value.length}/500`;
+  }
+
+  // Show the add/edit form; pass an announcement to edit it
+  function showAnnouncementForm(announcement = null) {
+    hideAnnouncementMessage();
+    editingAnnouncementId = announcement ? announcement.id : null;
+    announcementFormTitle.textContent = announcement ? "Edit announcement" : "New announcement";
+    announcementText.value = announcement ? announcement.message : "";
+    announcementStart.value = announcement?.start_date || "";
+    announcementExpiration.value = announcement?.expiration_date || "";
+    updateCharCount();
+    announcementForm.classList.remove("hidden");
+    announcementText.focus();
+  }
+
+  function hideAnnouncementForm() {
+    editingAnnouncementId = null;
+    announcementForm.reset();
+    updateCharCount();
+    announcementForm.classList.add("hidden");
+  }
+
+  function confirmDeleteAnnouncement(announcement) {
+    showConfirmationDialog(
+      `Delete this announcement? "${announcement.message}"`,
+      async () => {
+        try {
+          const response = await fetch(
+            `/announcements/${encodeURIComponent(announcement.id)}`,
+            {
+              method: "DELETE",
+              headers: { Authorization: "Bearer " + currentUser.access_token },
+            }
+          );
+          const result = await response.json();
+
+          if (response.ok) {
+            showAnnouncementMessage("Announcement deleted.", "success");
+            await Promise.all([loadAnnouncements(), loadBanner()]);
+          } else {
+            showAnnouncementMessage(getErrorText(result, "Failed to delete announcement."), "error");
+          }
+        } catch (error) {
+          console.error("Error deleting announcement:", error);
+          showAnnouncementMessage("Failed to delete announcement. Please try again.", "error");
+        }
+      }
+    );
+  }
+
+  announcementsButton.addEventListener("click", openAnnouncementsModal);
+  closeAnnouncementsModal.addEventListener("click", closeAnnouncementsModalHandler);
+  closeAnnouncementsModal.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      closeAnnouncementsModalHandler();
+    }
+  });
+  newAnnouncementButton.addEventListener("click", () => showAnnouncementForm());
+  cancelAnnouncementButton.addEventListener("click", hideAnnouncementForm);
+  announcementText.addEventListener("input", updateCharCount);
+
+  // Keep keyboard focus within the active dialog
+  window.addEventListener("click", (event) => {
+    if (event.target === announcementsModal) {
+      closeAnnouncementsModalHandler();
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (announcementsModal.classList.contains("hidden")) {
+      return;
+    }
+
+    const confirmDialog = document.getElementById("confirm-dialog");
+    const confirmationIsOpen = confirmDialog && !confirmDialog.classList.contains("hidden");
+    if (event.key === "Escape") {
+      if (confirmationIsOpen) {
+        confirmDialog.querySelector("#cancel-button").click();
+      } else {
+        closeAnnouncementsModalHandler();
+      }
+      return;
+    }
+
+    if (event.key !== "Tab") {
+      return;
+    }
+
+    const activeDialog = confirmationIsOpen
+      ? confirmDialog.querySelector('[role="dialog"]')
+      : announcementsModal.querySelector('[role="dialog"]');
+    const focusableElements = getFocusableElements(activeDialog);
+    const firstElement = focusableElements[0];
+    const lastElement = focusableElements[focusableElements.length - 1];
+
+    const focusIsOutsideDialog = !activeDialog.contains(document.activeElement);
+    if (event.shiftKey && (document.activeElement === firstElement || focusIsOutsideDialog)) {
+      event.preventDefault();
+      lastElement.focus();
+    } else if (!event.shiftKey && (document.activeElement === lastElement || focusIsOutsideDialog)) {
+      event.preventDefault();
+      firstElement.focus();
+    }
+  });
+
+  announcementForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+
+    if (announcementSubmissionInProgress) {
+      return;
+    }
+
+    if (!currentUser) {
+      showAnnouncementMessage("You must be logged in as a teacher to manage announcements.", "error");
+      return;
+    }
+
+    const startDate = announcementStart.value || null;
+    const expirationDate = announcementExpiration.value;
+    if (startDate && startDate > expirationDate) {
+      showAnnouncementMessage("The start date must be on or before the expiration date.", "error");
+      return;
+    }
+
+    const isEditing = editingAnnouncementId !== null;
+    const url = `/announcements${
+      isEditing ? `/${encodeURIComponent(editingAnnouncementId)}` : ""
+    }`;
+
+    announcementSubmissionInProgress = true;
+    saveAnnouncementButton.disabled = true;
+
+    try {
+      const response = await fetch(url, {
+        method: isEditing ? "PUT" : "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + currentUser.access_token,
+        },
+        body: JSON.stringify({
+          message: announcementText.value,
+          start_date: startDate,
+          expiration_date: expirationDate,
+        }),
+      });
+      const result = await response.json();
+
+      if (response.ok) {
+        hideAnnouncementForm();
+        showAnnouncementMessage(
+          isEditing ? "Announcement updated." : "Announcement created.",
+          "success"
+        );
+        await Promise.all([loadAnnouncements(), loadBanner()]);
+      } else {
+        showAnnouncementMessage(getErrorText(result, "Failed to save announcement."), "error");
+      }
+    } catch (error) {
+      console.error("Error saving announcement:", error);
+      showAnnouncementMessage("Failed to save announcement. Please try again.", "error");
+    } finally {
+      announcementSubmissionInProgress = false;
+      saveAnnouncementButton.disabled = false;
+    }
+  });
+
   // Initialize app
   checkAuthentication();
   initializeFilters();
   fetchActivities();
+  loadBanner();
 });
